@@ -20,12 +20,26 @@ const normalizeTip = tip => {
     };
 };
 
+// `location.name` is only ever present for a pre-migration legacy row (see
+// migrations/006_location_privacy_device_only.sql and the /locations/legacy-export
+// endpoints in routes/location.js) — the backend never stores a display name for a
+// location created after this migration. When it's absent we fall back to a generic
+// title/body built from the category alone; the native geofence layer (Android
+// GeofenceWorker.kt / iOS GeofenceLocationManager.m) then substitutes its own
+// on-device display name into the title before showing the notification, so the
+// user still sees "You've arrived at {real name}" without the backend ever knowing
+// that name. The legacy FCM path (routes/location.js's root POST /) has no such
+// native substitution step, so it keeps relying on this function's name-aware
+// branch for as long as unmigrated legacy rows exist.
 export function buildLocationNotificationPayload({ location, tips = [], notificationId }) {
     const normalizedTips = tips.slice(0, MAX_TIPS).map(normalizeTip);
-    const locationName = clean(location?.name || 'your saved location');
+    const rawName = typeof location?.name === 'string' ? clean(location.name) : '';
+    const locationName = rawName || null;
     const locationType = clean(location?.type || 'Location');
 
-    const title = `You've arrived at ${locationName}`;
+    const title = locationName
+        ? `You've arrived at ${locationName}`
+        : "You've arrived at your saved location";
     const tipLines = normalizedTips
         .map((tip, index) => {
             const text = tip.body || tip.details;
@@ -33,16 +47,20 @@ export function buildLocationNotificationPayload({ location, tips = [], notifica
         })
         .filter(Boolean);
 
+    const tipsHeader = locationName ? `Tips for ${locationName}:` : `Tips for this ${locationType}:`;
     const body = tipLines.length
-        ? `Tips for ${locationName}:\n${tipLines.join('\n')}`
-        : `Tips for ${locationType} at ${locationName}`;
+        ? `${tipsHeader}\n${tipLines.join('\n')}`
+        : `Tips for ${locationType} at ${locationName || 'this location'}`;
 
     return {
         title,
         body,
         notificationType: 'location_parenting_tips',
         locationId: location?.id != null ? String(location.id) : '',
-        locationName,
+        // Omitted (not sent as null/empty string) rather than included-but-empty, so a
+        // client can distinguish "no name was ever known" from "name was empty" and the
+        // field never round-trips through logs that happen to dump the payload shape.
+        ...(locationName ? { locationName } : {}),
         locationType,
         tips: normalizedTips,
         generatedTipMetadata: {
@@ -55,9 +73,11 @@ export function buildLocationNotificationPayload({ location, tips = [], notifica
 
 // Shared by the legacy JS-polling path (routes/location.js) and the native geofence
 // path (routes/geofence.js) so both produce identical tip-generation prompts for the
-// same location.
-export function buildLocationTipPrompt({ domainDesc, locationName, childContext = '' }) {
-    const base = `${domainDesc} activities at ${locationName}`;
+// same location. `locationName` is omitted by the geofence path (see module comment
+// above) — the prompt then reads generically from the category alone.
+export function buildLocationTipPrompt({ domainDesc, locationName, locationType, childContext = '' }) {
+    const place = locationName || (locationType ? `a nearby ${locationType.toLowerCase()}` : 'this location');
+    const base = `${domainDesc} activities at ${place}`;
     return childContext ? `${base} for children (${childContext})` : base;
 }
 
@@ -67,7 +87,9 @@ export function notificationDataForPush(payload) {
         notificationId: String(payload.notificationId || ''),
         locationType: payload.locationType,
         locationId: String(payload.locationId || ''),
-        locationName: payload.locationName,
+        // FCM `data` payloads require string values — coerce rather than pass
+        // `undefined` through on a (non-legacy) payload with no locationName.
+        locationName: payload.locationName || '',
         tips: JSON.stringify(payload.tips || []),
         generatedTipMetadata: JSON.stringify(payload.generatedTipMetadata || {}),
     };

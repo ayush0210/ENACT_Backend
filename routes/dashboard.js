@@ -4,8 +4,16 @@ import { authenticateJWT, authorizeAdmin } from './middleware.js';
 
 const router = express.Router();
 
+// Every route below returns cross-user aggregate data — including other
+// families' saved-location names (locations/usage, recent-activity) and other
+// users' names/emails (users/children, recent-activity) — and the app's own
+// navigation already restricts the screen that calls these to isAdmin users
+// (src/components/Navigation.tsx). `authorizeAdmin` below just enforces that
+// server-side, which it previously didn't: any authenticated non-admin user
+// could otherwise call these directly and read other families' location data.
+
 // Get dashboard summary data
-router.get('/summary', authenticateJWT, async (req, res) => {
+router.get('/summary', authenticateJWT, authorizeAdmin, async (req, res) => {
     try {
       // Get counts of main entities
       const [userCount] = await pool.query('SELECT COUNT(*) as count FROM users');
@@ -31,7 +39,7 @@ router.get('/summary', authenticateJWT, async (req, res) => {
   
 
 // Get user registration stats
-router.get('/users/timeline', authenticateJWT, async (req, res) => {
+router.get('/users/timeline', authenticateJWT, authorizeAdmin, async (req, res) => {
   try {
     const [results] = await pool.query(`
       SELECT 
@@ -51,7 +59,7 @@ router.get('/users/timeline', authenticateJWT, async (req, res) => {
 });
 
 // Get children age distribution
-router.get('/children/ages', authenticateJWT, async (req, res) => {
+router.get('/children/ages', authenticateJWT, authorizeAdmin, async (req, res) => {
   try {
     const [results] = await pool.query(`
       SELECT
@@ -70,7 +78,7 @@ router.get('/children/ages', authenticateJWT, async (req, res) => {
 });
 
 // Get location types
-router.get('/locations/types', authenticateJWT, async (req, res) => {
+router.get('/locations/types', authenticateJWT, authorizeAdmin, async (req, res) => {
   try {
     const [results] = await pool.query(`
       SELECT 
@@ -90,7 +98,7 @@ router.get('/locations/types', authenticateJWT, async (req, res) => {
 });
 
 // Get notification trends by time of day
-router.get('/notifications/time', authenticateJWT, async (req, res) => {
+router.get('/notifications/time', authenticateJWT, authorizeAdmin, async (req, res) => {
   try {
     const [results] = await pool.query(`
       SELECT 
@@ -109,7 +117,7 @@ router.get('/notifications/time', authenticateJWT, async (req, res) => {
 });
 
 // Get top location usage
-router.get('/locations/usage', authenticateJWT, async (req, res) => {
+router.get('/locations/usage', authenticateJWT, authorizeAdmin, async (req, res) => {
     try {
       const [results] = await pool.query(`
         SELECT 
@@ -130,7 +138,7 @@ router.get('/locations/usage', authenticateJWT, async (req, res) => {
   });
 
 // Get users with the most children
-router.get('/users/children', authenticateJWT, async (req, res) => {
+router.get('/users/children', authenticateJWT, authorizeAdmin, async (req, res) => {
   try {
     const [results] = await pool.query(`
       SELECT 
@@ -154,7 +162,7 @@ router.get('/users/children', authenticateJWT, async (req, res) => {
 
 // Get recent user activity
 // Get recent user activity
-router.get('/recent-activity', authenticateJWT, async (req, res) => {
+router.get('/recent-activity', authenticateJWT, authorizeAdmin, async (req, res) => {
     try {
       const [recentUsers] = await pool.query(`
         SELECT 

@@ -159,6 +159,69 @@ test('falls back to a generic body when there are no tips', () => {
     assert.equal(payload.body, 'Tips for Library at Library');
 });
 
+// --- Privacy migration: a location with no `name` (every row created after
+// migrations/006_location_privacy_device_only.sql has none) must produce a
+// fully generic title/body with no display name anywhere in the payload, and
+// must not even include a `locationName` key. The native geofence layer
+// substitutes its own on-device display name into the title before showing
+// the notification — see the module comment in locationNotificationPayload.js. ---
+
+test('a location with no name produces a generic title and omits locationName entirely', () => {
+    const payload = buildLocationNotificationPayload({
+        location: {id: 9, type: 'Library'},
+        tips: [{id: 1, title: 'Narrate the walk', body: 'Describe what you see.', isGenerated: true}],
+        notificationId: 'notif-2',
+    });
+
+    assert.equal(payload.title, "You've arrived at your saved location");
+    assert.equal(payload.body, 'Tips for this Library:\n1. Narrate the walk: Describe what you see.');
+    assert.ok(!('locationName' in payload), 'locationName must be omitted, not null/empty, when no name is known');
+    assert.equal(payload.locationType, 'Library');
+});
+
+test('a nameless location with no tips still produces a generic, non-identifying body', () => {
+    const payload = buildLocationNotificationPayload({
+        location: {id: 9, type: 'Grocery / big box store'},
+        tips: [],
+        notificationId: 'notif-2',
+    });
+
+    assert.equal(payload.body, 'Tips for Grocery / big box store at this location');
+    assert.ok(!('locationName' in payload));
+});
+
+test('an empty-string name is treated the same as no name (not stored/sent as "")', () => {
+    const payload = buildLocationNotificationPayload({
+        location: {id: 9, type: 'Library', name: '   '},
+        tips: [],
+        notificationId: 'notif-2',
+    });
+
+    assert.ok(!('locationName' in payload));
+    assert.equal(payload.title, "You've arrived at your saved location");
+});
+
+// --- buildLocationTipPrompt: the geofence path (routes/geofence.js) no longer
+// has a locationName to pass, only locationType — the prompt must still read
+// naturally without ever embedding a free-text place name. ---
+
+test('buildLocationTipPrompt falls back to a generic category phrase with no locationName', () => {
+    const prompt = buildLocationTipPrompt({
+        domainDesc: 'language development and literacy',
+        locationType: 'Library',
+    });
+    assert.equal(prompt, 'language development and literacy activities at a nearby library');
+});
+
+test('buildLocationTipPrompt prefers locationName when both are given (legacy path)', () => {
+    const prompt = buildLocationTipPrompt({
+        domainDesc: 'language development and literacy',
+        locationName: 'Marston Library',
+        locationType: 'Library',
+    });
+    assert.equal(prompt, 'language development and literacy activities at Marston Library');
+});
+
 // --- notificationDataForPush: the FCM `data` payload built from the same
 // buildLocationNotificationPayload() output, for the legacy /endpoint path. ---
 

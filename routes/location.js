@@ -11,6 +11,10 @@ import {
     buildLocationTipPrompt,
     notificationDataForPush,
 } from '../utils/locationNotificationPayload.js';
+import {
+    isValidLocationCategory,
+    findForbiddenLocationFields,
+} from '../utils/locationPrivacy.js';
 
 const require = createRequire(import.meta.url);
 const serviceAccount = require('../key.json');
@@ -47,16 +51,6 @@ function deg2rad(deg) {
     return deg * (Math.PI / 180);
 }
 
-// Converts a client-submitted description to a single consistent optional shape:
-// a trimmed non-empty string, or null. Never returns undefined (undefined would
-// crash the mysql2 query as a bind parameter) or an empty string (which the app's
-// UI already treats inconsistently — see BottomSheetLocationItem's '' === 'Home' check).
-function normalizeDescription(value) {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    return trimmed.length ? trimmed : null;
-}
-
 async function validateFCMToken(token) {
     try {
         // Attempt to send a test message with dry run option
@@ -80,47 +74,46 @@ async function validateFCMToken(token) {
     }
 }
 
+// POST /endpoint/addLocation
+//
+// Privacy boundary (IRB): coordinates, exact address, and display name never
+// reach this endpoint. The device is the sole holder of that data (see
+// src/services/LocationRepository.ts); this endpoint only mints the opaque
+// server-side id + category a saved location needs for geofence-enter
+// cooldown/idempotency bookkeeping (notifications.loc_id). The 100m duplicate
+// check that used to run here now runs on-device, against the device's own
+// local coordinate store, before this endpoint is ever called.
+//
+// Request body: { type: <category string> } — nothing else. Any of the
+// forbidden fields (coordinates, address, name, description, place id) is
+// rejected outright; we report which field names were rejected, never their
+// values, so a caller's mistake is never itself logged or echoed back.
 router.post('/addLocation', authenticateJWT, async (req, res) => {
     try {
-        // Get user_id from req.user
         const user_id = req.user.id;
-
-        // Extract location data from the request body
-        const { latitude, longitude, type, name } = req.body;
-        const description = normalizeDescription(req.body.description);
-
-        // Validate the input data
-        if (!latitude || !longitude || !name) {
-            return res.status(400).json({ error: 'All fields are required' });
+        const forbidden = findForbiddenLocationFields(req.body);
+        if (forbidden.length) {
+            return res.status(400).json({
+                error: 'Coordinates and identifying location details are not accepted by this endpoint',
+                forbiddenFields: forbidden,
+            });
         }
 
-        // Check for duplicate locations within 100m
-        const [existing] = await pool.query(
-            'SELECT lat, `long` FROM locations WHERE user_id = ?',
-            [user_id],
-        );
-        for (const loc of existing) {
-            const dist = getDistanceFromLatLonInKm(latitude, longitude, loc.lat, loc.long);
-            if (dist < 0.1) {
-                return res.status(400).json({ error: 'A location already exists within 100 metres of this point.' });
-            }
+        const { type } = req.body;
+        if (!isValidLocationCategory(type)) {
+            return res.status(400).json({ error: 'A valid location category is required' });
         }
 
-        // Insert the new location into the database
         const [result] = await pool.query(
-            'INSERT INTO locations (user_id, lat, `long`, type, name, `desc`) VALUES (?, ?, ?, ?, ?, ?)',
-            [user_id, latitude, longitude, type, name, description],
+            'INSERT INTO locations (user_id, type) VALUES (?, ?)',
+            [user_id, type],
         );
-        // Check if the insertion was successful
         if (result.affectedRows === 1) {
-            return res
-                .status(201)
-                .json({ message: 'Location added successfully'});
-        } else {
-            return res.status(500).json({ error: 'Failed to add location' });
+            return res.status(201).json({ id: result.insertId, type });
         }
+        return res.status(500).json({ error: 'Failed to add location' });
     } catch (error) {
-        console.error('Error adding location:', error);
+        console.error('Error adding location:', error.message);
         res.status(500).json({ error: 'Internal Server Error' });
     }
 });
@@ -133,8 +126,7 @@ router.delete('/deleteLocation', authenticateJWT, async (req, res) => {
         let { id } = req.body;
         id = parseInt(id, 10); // Convert to number
 
-        // Log for debugging
-        console.log('Delete request received:', { user_id, id, body: req.body });
+        console.log('Delete request received:', { user_id, id });
 
         // Validate the input data
         if (!id || isNaN(id)) {
@@ -169,54 +161,115 @@ router.delete('/deleteLocation', authenticateJWT, async (req, res) => {
 });
 
 // PUT /endpoint/updateLocation
-// Updates type/name/description on a location the caller owns. Coordinates are
-// intentionally not editable here — the UI has no coordinate-editing affordance,
-// and changing them would change the location's geofence identity (see geofence-sync).
+//
+// Privacy boundary: only `type` (category) is editable here now. Display name,
+// description, and coordinates are edited on-device only (see
+// src/services/LocationRepository.ts) and never sent to this endpoint — the
+// forbidden-field check below rejects them outright, without echoing values.
 router.put('/updateLocation', authenticateJWT, async (req, res) => {
     try {
         const user_id = req.user.id;
-        let { id, type, name } = req.body;
+        const forbidden = findForbiddenLocationFields(req.body);
+        if (forbidden.length) {
+            return res.status(400).json({
+                error: 'Coordinates and identifying location details are not accepted by this endpoint',
+                forbiddenFields: forbidden,
+            });
+        }
+
+        let { id, type } = req.body;
         id = parseInt(id, 10);
 
         if (!id || isNaN(id)) {
             return res.status(400).json({ error: 'Valid location ID is required' });
         }
-        if (!type || !name || !String(name).trim()) {
-            return res.status(400).json({ error: 'type and name are required' });
+        if (!isValidLocationCategory(type)) {
+            return res.status(400).json({ error: 'A valid location category is required' });
         }
-
-        const description = normalizeDescription(req.body.description);
 
         // Ownership is enforced in the WHERE clause itself: a mismatched user_id
         // simply matches zero rows, so one user can never update another's location.
         const [result] = await pool.query(
-            'UPDATE locations SET type = ?, name = ?, `desc` = ? WHERE id = ? AND user_id = ?',
-            [type, String(name).trim(), description, id, user_id],
+            'UPDATE locations SET type = ? WHERE id = ? AND user_id = ?',
+            [type, id, user_id],
         );
 
         if (result.affectedRows === 0) {
             return res.status(404).json({ error: 'Location not found or you do not have permission to update it' });
         }
 
-        const [[row]] = await pool.query(
-            'SELECT id, name, type, `desc`, lat, `long` FROM locations WHERE id = ? AND user_id = ?',
-            [id, user_id],
-        );
-
         return res.status(200).json({
             message: 'Location updated successfully',
-            location: {
-                id: row.id,
-                name: row.name,
-                type: row.type,
-                description: row.desc ?? null,
-                latitude: parseFloat(row.lat),
-                longitude: parseFloat(row.long),
-            },
+            location: { id, type },
         });
     } catch (error) {
-        console.error('Error updating location:', error);
-        res.status(500).json({ error: 'Internal Server Error', details: error.message });
+        console.error('Error updating location:', error.message);
+        res.status(500).json({ error: 'Internal Server Error' });
+    }
+});
+
+// GET /endpoint/locations/legacy-export
+//
+// One-time, owner-scoped migration exception: downloads coordinates/name/desc for
+// this user's rows created BEFORE the privacy migration (lat/long still non-NULL)
+// and not yet acknowledged by the device. This is the only path by which the
+// backend ever sends a coordinate to a client — it exists solely to let an
+// upgrading device recover data it (or its previous owner's old app build)
+// uploaded before this migration; it is not a new collection path and accepts no
+// coordinate uploads. Restartable/idempotent: repeated calls before the device
+// acks return the same rows, because rows are only excluded once
+// `legacy_exported_at` is set (see POST .../legacy-export/ack below).
+//
+// Response bodies and errors here must never be logged with their location
+// fields — only counts/ids are safe to log.
+router.get('/locations/legacy-export', authenticateJWT, async (req, res) => {
+    try {
+        const [rows] = await pool.query(
+            `SELECT id, type, name, \`desc\`, lat, \`long\`
+             FROM locations
+             WHERE user_id = ? AND lat IS NOT NULL AND \`long\` IS NOT NULL
+               AND legacy_exported_at IS NULL`,
+            [req.user.id],
+        );
+        console.log(`[legacy-export] user=${req.user.id} rows=${rows.length}`);
+        const locations = rows.map(row => ({
+            id: row.id,
+            type: row.type,
+            name: row.name,
+            description: row.desc ?? null,
+            latitude: parseFloat(row.lat),
+            longitude: parseFloat(row.long),
+        }));
+        return res.status(200).json({ locations });
+    } catch (error) {
+        console.error('Error in legacy-export:', error.message);
+        res.status(500).json({ error: 'Internal Server Error' });
+    }
+});
+
+// POST /endpoint/locations/legacy-export/ack
+// Body: { ids: number[] } — marks these owner-scoped rows as migrated so the next
+// legacy-export call stops returning them. Never accepts or logs coordinate values.
+router.post('/locations/legacy-export/ack', authenticateJWT, async (req, res) => {
+    try {
+        const { ids } = req.body;
+        if (!Array.isArray(ids) || ids.some(id => !Number.isInteger(id))) {
+            return res.status(400).json({ error: 'ids must be an array of integers' });
+        }
+        if (ids.length === 0) {
+            return res.status(200).json({ acknowledged: 0 });
+        }
+
+        const [result] = await pool.query(
+            `UPDATE locations SET legacy_exported_at = NOW()
+             WHERE user_id = ? AND id IN (?) AND legacy_exported_at IS NULL`,
+            [req.user.id, ids],
+        );
+        console.log(`[legacy-export/ack] user=${req.user.id} acknowledged=${result.affectedRows}`);
+        return res.status(200).json({ acknowledged: result.affectedRows });
+    } catch (error) {
+        console.error('Error in legacy-export/ack:', error.message);
+        res.status(500).json({ error: 'Internal Server Error' });
     }
 });
 
@@ -256,6 +309,13 @@ router.post('/tips', authenticateJWT, async (req, res) => {
     }
 });
 
+// POST /endpoint/locations — legacy full-list read, kept only for app builds
+// predating the privacy migration. It still returns whatever coordinates/name a
+// row happens to have (NULL for anything created after the migration, real
+// values for not-yet-migrated legacy rows). The current app no longer uses this
+// to render the saved-locations list — it reads its own local repository and
+// uses GET /locations/legacy-export for one-time migration. Scheduled for
+// removal once legacy app builds are retired — see the rollout runbook.
 router.post('/locations', authenticateJWT, async (req, res) => {
     // get location from db
     // first get userid from req.user
@@ -361,6 +421,17 @@ const sendNotification = async (deviceToken, title, body, data, isIOS) => {
 const notificationCache = new Map();
 
 
+// POST /endpoint/ — legacy JS-polling nearby-check, superseded by the native
+// geofence path (routes/geofence.js's POST /geofence-enter). The device still
+// sends its live GPS position in this request body — that is pre-existing
+// behavior this migration does not change (it is the device's own current
+// position, not a saved location, and is never persisted) — but the match is
+// now restricted to legacy rows that still have server-side coordinates
+// (`lat IS NOT NULL`). A location created after the privacy migration has no
+// server-side coordinates to match against here at all; its entry detection
+// runs entirely on-device and through POST /geofence-enter instead. This route
+// is scheduled for removal once legacy rows are fully migrated/retired — see
+// the rollout runbook.
 router.post('/', authenticateJWT, async (req, res) => {
     const requestId = `${req.user.id}-${Date.now()}`;
 
@@ -386,9 +457,9 @@ router.post('/', authenticateJWT, async (req, res) => {
         }
         notificationCache.set(user_id, Date.now());
 
-        // Get user's locations
+        // Only legacy rows have server-side coordinates to compare against.
         const [rows] = await pool.query(
-            'SELECT * FROM locations WHERE user_id = ?;',
+            'SELECT * FROM locations WHERE user_id = ? AND lat IS NOT NULL AND `long` IS NOT NULL;',
             [user_id],
         );
 

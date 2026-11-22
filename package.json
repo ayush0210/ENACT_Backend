@@ -12,7 +12,8 @@
     "format": "prettier --write .",
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:recordings": "node --test tests/recordingAnalysisService.test.js",
-    "test:activities": "node --test tests/activityNormalization.test.js tests/locationNotificationPayload.test.js"
+    "test:activities": "node --test tests/activityNormalization.test.js tests/locationNotificationPayload.test.js",
+    "test:location-privacy": "node --test tests/locationNotificationPayload.test.js tests/locationPrivacy.test.js"
   },
   "engines": {
     "node": ">=20"

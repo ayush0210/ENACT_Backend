@@ -53,9 +53,13 @@ router.post('/geofence-enter', authenticateJWT, async (req, res) => {
     let lockAcquired = false;
 
     try {
-        // Verify the location belongs to this user
+        // Only id/type — never `name`. This path's notification title is built
+        // entirely on-device from the native layer's own local record (see
+        // utils/locationNotificationPayload.js's module comment); the backend has
+        // no display name to give it for a location created after the privacy
+        // migration (migrations/006_location_privacy_device_only.sql).
         const [[location]] = await pool.query(
-            'SELECT id, name, type FROM locations WHERE id = ? AND user_id = ?',
+            'SELECT id, type FROM locations WHERE id = ? AND user_id = ?',
             [locationId, userId]
         );
         if (!location) {
@@ -109,7 +113,7 @@ router.post('/geofence-enter', authenticateJWT, async (req, res) => {
             : 'language development, literacy, science, and social-emotional learning';
         const prompt = buildLocationTipPrompt({
             domainDesc,
-            locationName: location.name,
+            locationType: location.type,
             childContext,
         });
 
@@ -172,13 +176,18 @@ router.post('/geofence-enter', authenticateJWT, async (req, res) => {
 /**
  * GET /endpoint/geofence-sync
  *
- * Returns the canonical list of saved locations for the authenticated user.
- * Called by the RN app on startup / login to seed the native geofence registration.
+ * Metadata-only reconciliation: returns {id, type} for every location this user's
+ * server-side record knows about, so the device can detect ids it has never seen
+ * locally (e.g. a location added on another device, or a legacy row not yet
+ * migrated — see /locations/legacy-export) and ids the server no longer has (e.g.
+ * deleted elsewhere). It intentionally does NOT return lat/long or name — the
+ * device's own local repository is the source of truth for geofence registration;
+ * this endpoint cannot by itself be used to register anything, let alone locate it.
  */
 router.get('/geofence-sync', authenticateJWT, async (req, res) => {
     try {
         const [rows] = await pool.query(
-            'SELECT id, name, type, lat, `long` AS lng FROM locations WHERE user_id = ?',
+            'SELECT id, type FROM locations WHERE user_id = ?',
             [req.user.id]
         );
         return res.status(200).json({ locations: rows });

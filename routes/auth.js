@@ -20,9 +20,15 @@ const VALID_CAREGIVER_TYPES = ['parent', 'grandparent', 'guardian', 'nanny', 'ot
 
 // Register handler
 const register = async (req, res) => {
-    const { name, email, password, location, children } = req.body;
+    // `location` is accepted-and-ignored, not destructured: the RN client never
+    // sends it (confirmed — src/context/AuthContext.tsx's register() posts only
+    // name/email/password/children), and even if a future client did, coordinates
+    // must never reach this endpoint or its logs (IRB privacy requirement — see
+    // utils/locationPrivacy.js). A saved "Home" location, if the user adds one, is
+    // created afterward through the normal device-only add-location flow.
+    const { name, email, password, children } = req.body;
     const caregiverType = children?.caregiverType;
-    console.log('Registration request:', { name, email, location, children, caregiverType });
+    console.log('Registration request:', { name, email, caregiverType });
 
     let connection;
     try {
@@ -106,14 +112,6 @@ const register = async (req, res) => {
             await connection.query(
                 'INSERT INTO children (user_id, nickname, age, date_of_birth) VALUES ?',
                 [childrenValues],
-            );
-        }
-
-        // Insert location if provided
-        if (location && location.latitude && location.longitude) {
-            await connection.query(
-                'INSERT INTO locations (user_id, lat, `long`) VALUES (?, ?, ?)',
-                [userId, location.latitude, location.longitude],
             );
         }
 
@@ -492,21 +490,35 @@ This code will expire in 1 hour.
 If you didn't request this, please ignore this email.
 For security, this code will only work once.`;
 
-        // Create Gmail transporter
+        // Brevo SMTP transporter (migrated from Gmail — verified via
+        // scripts/sendBrevoTestEmail.js before this switch).
         const transporter = nodemailer.createTransport({
-            host: 'smtp.gmail.com',
-            port: 587,
-            secure: false,
+            host: process.env.BREVO_SMTP_HOST,
+            port: Number(process.env.BREVO_SMTP_PORT),
+            secure: Number(process.env.BREVO_SMTP_PORT) === 465,
             auth: {
-                user: process.env.EMAIL_USER,
-                pass: process.env.GMAIL_APP_PASSWORD,
+                user: process.env.BREVO_SMTP_USER,
+                pass: process.env.BREVO_SMTP_KEY,
             },
         });
+        // Rollback: previous Gmail transporter. Re-enable this block (and
+        // swap it back in above) to revert without needing new credentials —
+        // EMAIL_USER/GMAIL_APP_PASSWORD are still set in .env.
+        // const transporter = nodemailer.createTransport({
+        //     host: 'smtp.gmail.com',
+        //     port: 587,
+        //     secure: false,
+        //     auth: {
+        //         user: process.env.EMAIL_USER,
+        //         pass: process.env.GMAIL_APP_PASSWORD,
+        //     },
+        // });
 
         const correlationId = crypto.randomBytes(6).toString('hex');
         const sendStart = Date.now();
         const info = await transporter.sendMail({
-            from: `"ENACT" <${process.env.EMAIL_USER}>`,
+            from: { name: 'ENACT', address: process.env.EMAIL_FROM },
+            replyTo: process.env.EMAIL_REPLY_TO || undefined,
             to: email,
             subject: 'Password Reset Request',
             text,
