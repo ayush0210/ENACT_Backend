@@ -107,8 +107,12 @@ A Node.js/Express backend API powering the Talk Around Town mobile application, 
 - `DB_NAME` - Database name
 - `DB_PASS` - Database password
 - `JWT_SECRET` - Secret for JWT tokens
-- `EMAIL_USER` - Email for sending notifications
-- `EMAIL_PASS` - Email password
+- `BREVO_SMTP_HOST` - Brevo SMTP host for password-reset email
+- `BREVO_SMTP_PORT` - Brevo SMTP port
+- `BREVO_SMTP_USER` - Brevo SMTP username
+- `BREVO_SMTP_KEY` - Brevo SMTP key
+- `EMAIL_FROM` - From address for password-reset email
+- `EMAIL_REPLY_TO` - Optional reply-to address for password-reset email
 - `FRONTEND_URL` - URL for frontend application
 - `OPENAI_API_KEY` - OpenAI API key (for AI-enhanced tips)
 

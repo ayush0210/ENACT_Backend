@@ -13,7 +13,10 @@
     "test": "echo \"Error: no test specified\" && exit 1",
     "test:recordings": "node --test tests/recordingAnalysisService.test.js",
     "test:activities": "node --test tests/activityNormalization.test.js tests/locationNotificationPayload.test.js",
-    "test:location-privacy": "node --test tests/locationNotificationPayload.test.js tests/locationPrivacy.test.js"
+    "test:location-privacy": "node --test tests/locationNotificationPayload.test.js tests/locationPrivacy.test.js",
+    "test:tip-isolation": "node --experimental-test-module-mocks --test tests/tipSourceIsolation.test.js",
+    "test:ws-disconnect": "node --test tests/wsDisconnectCleanup.local.test.js",
+    "test:health": "node --test tests/healthEndpoint.local.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -25,7 +28,6 @@
     "@babel/node": "^7.24.6",
     "@babel/preset-env": "^7.24.6",
     "@qdrant/js-client-rest": "^1.15.1",
-    "@sendgrid/mail": "^8.1.5",
     "axios": "^1.7.2",
     "bcryptjs": "^2.4.3",
     "body-parser": "^1.20.2",
@@ -50,5 +52,9 @@
     "url": "^0.11.4",
     "ws": "^8.18.3",
     "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.1",
+    "eslint-plugin-promise": "^6.6.0"
   }
 }

@@ -74,8 +74,19 @@ const wss = new WebSocketServer({
     path: '/ws/personalization', // 👈 WS path
 });
 
+// Without this, an 'error' event on the server itself with no listener
+// throws inside Node's EventEmitter and crashes the whole process — taking
+// down every other user's in-flight connection, not just the one at fault.
+wss.on('error', err => {
+    console.error('[WS] server error:', err?.message || err);
+});
+
 function sendJSON(ws, obj) {
     if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+}
+
+function isAbortError(err) {
+    return err?.name === 'AbortError' || /aborted/i.test(err?.message || '');
 }
 
 wss.on('connection', async (ws, req) => {
@@ -92,14 +103,30 @@ wss.on('connection', async (ws, req) => {
         return ws.close(1008, 'Unauthorized');
     }
 
+    // Same EventEmitter hazard as wss.on('error') above, but per-connection:
+    // a single flaky mobile client (a network blip, not malicious) emitting
+    // 'error' with no listener crashes the entire process and drops every
+    // other concurrent user. Cancel any in-flight AI work for this
+    // connection via `controller` — see generateTipsStreamNDJSON,
+    // buildGeneratedTipScoringContext, scoreSingleGeneratedTip, and
+    // getContextualPersonalizedTips, all called below with `signal:
+    // controller.signal` — so a disconnect doesn't leave an OpenAI request
+    // running to completion for a client that's no longer listening.
     let aborted = false;
-    ws.on('close', (code, reasonBuf) => {
-        const lifetime = Date.now() - openedAt;
-        const reason = reasonBuf?.toString?.() || '';
-        console.log(
-            `[WS] Client disconnected after ${lifetime} ms | code=${code} reason="${reason}"`,
-        );
+    const controller = new AbortController();
+    const onDisconnect = (label, detail) => {
+        if (aborted) return; // 'error' then 'close' both fire on a real socket failure
         aborted = true;
+        controller.abort();
+        console.log(`[WS] ${label} after ${Date.now() - openedAt} ms${detail ? ` | ${detail}` : ''}`);
+    };
+    ws.on('close', (code, reasonBuf) => {
+        const reason = reasonBuf?.toString?.() || '';
+        onDisconnect('Client disconnected', `code=${code} reason="${reason}"`);
+    });
+    ws.on('error', err => {
+        console.error(`[WS] socket error: ${err?.message || err}`);
+        onDisconnect('Client errored');
     });
 
     ws.once('message', async raw => {
@@ -210,6 +237,7 @@ wss.on('connection', async (ws, req) => {
                         effectivePrompt,
                         childId,
                         childProfile,
+                        controller.signal,
                     );
                 await personalizationService.generateTipsStreamNDJSON({
                     ws,
@@ -221,6 +249,7 @@ wss.on('connection', async (ws, req) => {
                     contentPreferences: enhancedContentPrefs,
                     childId,
                     childProfile,
+                    signal: controller.signal,
                     onPhase: phase =>
                         sendJSON(ws, { type: 'phase', data: phase }),
                     onTip: async tip => {
@@ -234,6 +263,7 @@ wss.on('connection', async (ws, req) => {
                                     context: scoringContextPromise,
                                     strict: false,
                                     childId,
+                                    signal: controller.signal,
                                 },
                             );
                         emitted += 1;
@@ -261,6 +291,7 @@ wss.on('connection', async (ws, req) => {
                         effectivePrompt,
                         null, // reduced personalization: no child profile
                         null,
+                        controller.signal,
                     );
                 await personalizationService.generateTipsStreamNDJSON({
                     ws,
@@ -272,6 +303,7 @@ wss.on('connection', async (ws, req) => {
                     contentPreferences: enhancedContentPrefs,
                     childId: null,
                     childProfile: null,
+                    signal: controller.signal,
                     onPhase: phase =>
                         sendJSON(ws, { type: 'phase', data: phase }),
                     onTip: async tip => {
@@ -285,6 +317,7 @@ wss.on('connection', async (ws, req) => {
                                     context: retryScoringContextPromise,
                                     strict: false,
                                     childId: null,
+                                    signal: controller.signal,
                                 },
                             );
                         emitted += 1;
@@ -309,6 +342,7 @@ wss.on('connection', async (ws, req) => {
                         3 - emitted,
                         enhancedContentPrefs,
                         childId,
+                        controller.signal,
                     );
                 if (dbResult?.tips?.length) {
                     sendJSON(ws, {
@@ -322,7 +356,15 @@ wss.on('connection', async (ws, req) => {
             sendJSON(ws, { type: 'done' });
             ws.close();
         } catch (err) {
-            console.error('WS error:', err);
+            if (isAbortError(err)) {
+                // Expected when the client disconnected mid-stream (or hit the
+                // per-call AI timeout) — `aborted` is already true, the socket
+                // is already closing/closed, and sendJSON/ws.close() below are
+                // harmless no-ops. Log quietly instead of as an error.
+                console.log('[WS] in-flight AI work cancelled (disconnect or timeout)');
+            } else {
+                console.error('WS error:', err);
+            }
             sendJSON(ws, {
                 type: 'error',
                 message: err?.message || 'Internal error',
@@ -334,6 +376,27 @@ wss.on('connection', async (ws, req) => {
 
 app.get('/', async (req, res) => {
     return res.send('Active');
+});
+
+// Lightweight, unauthenticated readiness check for external monitoring
+// (PM2 only tracks process liveness, not this). Bounded so a slow/unreachable
+// DB can't hang the request, and the query itself is never cancelled server-
+// side — if it resolves after we've already replied 503, mysql2 still
+// releases the pooled connection normally, so nothing is left queued.
+// Output is intentionally minimal: no stack traces, host info, or query
+// details that could expose infrastructure details publicly.
+app.get('/health', async (req, res) => {
+    try {
+        await Promise.race([
+            pool.query('SELECT 1'),
+            new Promise((_resolve, reject) =>
+                setTimeout(() => reject(new Error('timeout')), 2000),
+            ),
+        ]);
+        return res.status(200).json({ status: 'ok' });
+    } catch {
+        return res.status(503).json({ status: 'error' });
+    }
 });
 app.use('/endpoint', location);
 app.use('/endpoint', geofenceRouter);

@@ -72,6 +72,15 @@ const ON_TOPIC = {
     LAMBDA_DISLIKE: Number(process.env.LAMBDA_DISLIKE || 0.25),
 };
 
+// Per-call bounds for the live Companion (WS) path. The openai SDK's own
+// default is 10 minutes (far too long for a request a user is watching
+// spin), and retries a timed-out call twice more by default — see its
+// README's "Timeouts"/"Retries" sections. These use the SDK's own
+// `timeout`/`signal` request options (second argument to every call below),
+// not a hand-rolled Promise.race, so retry/backoff behavior stays intact.
+const AI_CHAT_TIMEOUT_MS = Number(process.env.AI_CHAT_TIMEOUT_MS || 20000);
+const AI_EMBEDDING_TIMEOUT_MS = Number(process.env.AI_EMBEDDING_TIMEOUT_MS || 8000);
+
 // blendPersonalization/computeSurveyPersonalizationScore and their weight
 // constants live in utils/personalizationScoring.js — a dependency-free pure
 // module — so they (and the live formula's math) can be unit-tested without
@@ -174,7 +183,7 @@ class PersonalizationService {
         }
     }
 
-    async generateQueryEmbedding(query) {
+    async generateQueryEmbedding(query, signal) {
         console.time(
             '<--------------Generating Query Embedding-------------->',
         );
@@ -183,11 +192,14 @@ class PersonalizationService {
             const key = `qe:${query}`;
             const hit = getCached(key);
             if (hit && hit.exp > Date.now()) return hit.v;
-            const response = await openai.embeddings.create({
-                model: 'text-embedding-3-small',
-                input: query,
-                encoding_format: 'float',
-            });
+            const response = await openai.embeddings.create(
+                {
+                    model: 'text-embedding-3-small',
+                    input: query,
+                    encoding_format: 'float',
+                },
+                { signal, timeout: AI_EMBEDDING_TIMEOUT_MS },
+            );
             const emb = response.data[0].embedding;
             setCached(key, emb);
             return emb;
@@ -469,6 +481,7 @@ class PersonalizationService {
         limit = 10,
         contentPreferences = [],
         childId = null,
+        signal,
     ) {
         try {
             console.log(
@@ -478,7 +491,7 @@ class PersonalizationService {
             // Run independent work in parallel
             const [queryEmbedding, [userProfile], [dislikes], [interacted], childProfile] =
                 await Promise.all([
-                    this.generateQueryEmbedding(query),
+                    this.generateQueryEmbedding(query, signal),
                     pool.query(
                         'SELECT preference_embedding FROM user_preference_profiles WHERE user_id = ?',
                         [userId],
@@ -529,11 +542,20 @@ class PersonalizationService {
             const selectedDomains = normalizeContentDomains(contentPreferences);
             const domainFilter = selectedDomains.length ? selectedDomains : SELECTABLE_DOMAINS;
             const domainPlaceholders = domainFilter.map(() => '?').join(',');
+            // source = 'db' only — same reasoning as getPopularTips/routes/tips.js's
+            // /most-liked: source='ai' tips are often personalized with a specific
+            // family's real child name baked into the title/description, and this
+            // candidate pool is served as a recommendation to WHICHEVER user asked,
+            // not just the family it was generated for. Without this filter, one
+            // family's personalized tip (created the moment anyone likes/dislikes/
+            // saves an AI-generated tip — see upsertGeneratedTip) becomes eligible
+            // to be recommended to every other user.
             const [tipEmbeddings] = await pool.query(
                 `SELECT te.tip_id, te.embedding, t.title, t.description, t.type
                  FROM tip_embeddings te
                  JOIN tips t ON te.tip_id = t.id
                  WHERE t.type IN (${domainPlaceholders})
+                 AND t.source = 'db'
                  ${excludeIds.length ? `AND t.id NOT IN (${excludeIds.map(() => '?').join(',')})` : ''}
                  LIMIT ?`,
                 [...domainFilter, ...excludeIds, Math.max(limit * 5, 50)]
@@ -708,12 +730,17 @@ class PersonalizationService {
             const preferenceContext = await preferenceContextPromise;
 
             // RAG: retrieve top context from MySQL instead of Qdrant
+            // source = 'db' only — this context text is spliced directly into the
+            // prompt for ANOTHER user's tip generation (see ragCtx below), so an
+            // AI-generated tip personalized with a different family's child name
+            // must never be eligible here. Same root cause as getPopularTips.
             console.time('<----------MySQL Search for RAG Context------------------->');
             const [contextTips] = await pool.query(
                 `SELECT te.tip_id, te.embedding, t.title, t.description, t.type
                  FROM tip_embeddings te
                  JOIN tips t ON te.tip_id = t.id
                  WHERE t.type IN ('Language Development','Early Science Skills','Literacy Foundations','Social-Emotional Learning')
+                 AND t.source = 'db'
                  LIMIT 20`
             );
 
@@ -1565,16 +1592,20 @@ ABSOLUTE RULES — NO EXCEPTIONS:
                 }
             } catch {}
 
+            // source = 'db' only — this feed is served to a user who may not be
+            // the family the tip was personalized for; same root cause as
+            // getPopularTips/getContextualPersonalizedTips above.
             const [tipEmbeddings] = await pool.query(
                 `
         SELECT te.tip_id, te.embedding, t.title, t.description, t.type
         FROM tip_embeddings te
         JOIN tips t ON te.tip_id = t.id
         WHERE te.tip_id NOT IN (
-          SELECT DISTINCT tip_id 
-          FROM user_tip_interactions 
+          SELECT DISTINCT tip_id
+          FROM user_tip_interactions
           WHERE user_id = ? AND interaction_type IN ('like', 'dislike')
         )
+        AND t.source = 'db'
       `,
                 [userId],
             );
@@ -2075,6 +2106,7 @@ ABSOLUTE RULES — NO EXCEPTIONS:
         childProfile: providedChildProfile,
         onTip, // async (tip) => void
         onPhase, // (phaseStr) => void
+        signal, // AbortSignal — aborted when the client's WS disconnects
     }) {
         const allowedDomains = SELECTABLE_DOMAINS;
         const selectedDomains = normalizeContentDomains(contentPreferences);
@@ -2141,20 +2173,27 @@ ABSOLUTE RULES — NO EXCEPTIONS:
             : `You are ENACT, a children's early education assistant. You ONLY generate tips in these 4 domains: Language Development, Early Science Skills, Literacy Foundations, Social-Emotional Learning. Output STRICT NDJSON: one complete JSON object per line. No arrays or prose.`
         ) + personalizationGuardrail;
 
-        const stream = await openai.chat.completions.create({
-            model: process.env.OPENAI_TIPS_MODEL || 'gpt-4o-mini',
-            temperature: 0.3,
-            top_p: 0.95,
-            stream: true,
-            max_tokens: 1200,
-            messages: [
-                {
-                    role: 'system',
-                    content: systemContent,
-                },
-                { role: 'user', content: userMsg },
-            ],
-        });
+        // Bail out before even issuing the call if the client already
+        // disconnected while the prompt/context above was being assembled.
+        if (signal?.aborted || abortedRef()) return;
+
+        const stream = await openai.chat.completions.create(
+            {
+                model: process.env.OPENAI_TIPS_MODEL || 'gpt-4o-mini',
+                temperature: 0.3,
+                top_p: 0.95,
+                stream: true,
+                max_tokens: 1200,
+                messages: [
+                    {
+                        role: 'system',
+                        content: systemContent,
+                    },
+                    { role: 'user', content: userMsg },
+                ],
+            },
+            { signal, timeout: AI_CHAT_TIMEOUT_MS },
+        );
 
         onPhase?.('openai:streaming');
 
@@ -2248,7 +2287,7 @@ ABSOLUTE RULES — NO EXCEPTIONS:
     // the same childId in this request (e.g. generateTipsStreamNDJSON) doesn't
     // cause a second, redundant DB round-trip. Pass `null` explicitly to force
     // "no personalization" without a lookup; omit (undefined) to fetch here.
-    async buildGeneratedTipScoringContext(userId, query, childId = null, providedChildProfile) {
+    async buildGeneratedTipScoringContext(userId, query, childId = null, providedChildProfile, signal) {
         const [[userProfile], [dislikes], queryEmbedding, childProfile] = await Promise.all([
             pool.query(
                 'SELECT preference_embedding FROM user_preference_profiles WHERE user_id = ?',
@@ -2262,11 +2301,14 @@ ABSOLUTE RULES — NO EXCEPTIONS:
                 [userId],
             ),
             openai.embeddings
-                .create({
-                    model: 'text-embedding-3-small',
-                    input: [query],
-                    encoding_format: 'float',
-                })
+                .create(
+                    {
+                        model: 'text-embedding-3-small',
+                        input: [query],
+                        encoding_format: 'float',
+                    },
+                    { signal, timeout: AI_EMBEDDING_TIMEOUT_MS },
+                )
                 .then(r => r.data[0].embedding),
             providedChildProfile !== undefined
                 ? Promise.resolve(providedChildProfile)
@@ -2304,18 +2346,21 @@ ABSOLUTE RULES — NO EXCEPTIONS:
         };
     }
 
-    async scoreSingleGeneratedTip({ userId, query, tip, context, strict = true, childId = null }) {
+    async scoreSingleGeneratedTip({ userId, query, tip, context, strict = true, childId = null, signal }) {
         try {
             const scoringContext =
                 (context && await context) ||
-                (await this.buildGeneratedTipScoringContext(userId, query, childId));
+                (await this.buildGeneratedTipScoringContext(userId, query, childId, undefined, signal));
 
             const tipEmbedding = await openai.embeddings
-                .create({
-                    model: 'text-embedding-3-small',
-                    input: [`${tip.title} ${tip.body} ${tip.details}`],
-                    encoding_format: 'float',
-                })
+                .create(
+                    {
+                        model: 'text-embedding-3-small',
+                        input: [`${tip.title} ${tip.body} ${tip.details}`],
+                        encoding_format: 'float',
+                    },
+                    { signal, timeout: AI_EMBEDDING_TIMEOUT_MS },
+                )
                 .then(r => r.data[0].embedding);
 
             // gates & scores
