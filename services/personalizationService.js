@@ -1,4 +1,3 @@
-import { OpenAI } from 'openai';
 import pool from '../config/db.js';
 import {
     TIPS_SYSTEM_PROMPT,
@@ -10,10 +9,9 @@ import { getCached, setCached, purge } from '../utils/emb-cache.js';
 import { getOptionById, optionsToPromptValues } from '../utils/personalizationOptions.js';
 import { blendPersonalization, computeSurveyPersonalizationScore } from '../utils/personalizationScoring.js';
 import { filterApprovedCustomText } from '../utils/personalizationSafety.js';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
-const openai = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-});
+const openai = createNavigatorOpenAIClient();
 
 const SELECTABLE_DOMAINS = [
     'Language Development',

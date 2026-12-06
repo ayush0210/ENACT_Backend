@@ -30,8 +30,8 @@
 //
 // config/db.js creates a REAL mysql2 pool and issues a real `pool.query(...)`
 // as an import-time side effect, and services/personalizationService.js
-// constructs a real OpenAI client at import time — per this repo's existing
-// convention (see wsScopeCheckRegression.test.js's and
+// constructs a real (NaviGator-backed) OpenAI client at import time — per
+// this repo's existing convention (see wsScopeCheckRegression.test.js's and
 // childPersonalizationService.test.js's comments), that makes importing
 // either module unsafe/impractical in a plain unit test without a real DB
 // or network. `mock.module` intercepts both at the module-resolution level
@@ -44,6 +44,12 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// config/navigatorClient.js (used by personalizationService.js) throws if
+// NAVIGATOR_TOOLKIT_API_KEY is unset, before the mocked OpenAI constructor
+// below ever runs. A placeholder is enough since the mock intercepts the
+// 'openai' package itself — no real request is ever made.
+process.env.NAVIGATOR_TOOLKIT_API_KEY ||= 'test-key-not-used';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const serviceSource = fs.readFileSync(

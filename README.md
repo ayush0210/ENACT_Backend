@@ -114,7 +114,8 @@ A Node.js/Express backend API powering the Talk Around Town mobile application, 
 - `EMAIL_FROM` - From address for password-reset email
 - `EMAIL_REPLY_TO` - Optional reply-to address for password-reset email
 - `FRONTEND_URL` - URL for frontend application
-- `OPENAI_API_KEY` - OpenAI API key (for AI-enhanced tips)
+- `NAVIGATOR_TOOLKIT_API_KEY` - UF NaviGator Toolkit API key (for AI-enhanced tips, scope guardrails, embeddings, and TTS). Required — there is no fallback to a personal OpenAI key, and requests fail clearly if this is unset.
+- `NAVIGATOR_API_BASE_URL` - NaviGator Toolkit base URL. Defaults to `https://api.navigator.ai.ufl.edu/v1` if unset.
 
 ## Project Structure
 

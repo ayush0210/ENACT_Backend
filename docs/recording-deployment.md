@@ -1,14 +1,15 @@
 # Recording analysis deployment
 
 The mobile app uploads recordings only to the authenticated ENACT API. Rev.ai and
-OpenAI credentials must exist on the ENACT server and must never be added to the
-mobile application.
+UF NaviGator Toolkit credentials must exist on the ENACT server and must never be
+added to the mobile application.
 
 ## Required environment variables
 
 ```env
 REVAI_API_KEY=replace_with_server_secret
-OPENAI_API_KEY=replace_with_server_secret
+NAVIGATOR_TOOLKIT_API_KEY=replace_with_server_secret
+NAVIGATOR_API_BASE_URL=https://api.navigator.ai.ufl.edu/v1
 OPENAI_CLASSIFICATION_MODEL=gpt-4o-mini
 RECORDING_LLM_ENABLED=true
 RECORDING_MAX_BYTES=52428800

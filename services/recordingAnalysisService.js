@@ -1,7 +1,7 @@
 import axios from 'axios';
 import FormData from 'form-data';
 import fs from 'fs';
-import OpenAI from 'openai';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
 const CATEGORIES = ['science', 'social', 'literature', 'language'];
 const KEYWORDS = {
@@ -234,7 +234,7 @@ async function transcribe(filePath, filename, mimetype) {
 
 async function classify(transcript) {
     if (
-        !process.env.OPENAI_API_KEY ||
+        !process.env.NAVIGATOR_TOOLKIT_API_KEY ||
         process.env.RECORDING_LLM_ENABLED === 'false'
     ) {
         return {
@@ -243,7 +243,7 @@ async function classify(transcript) {
         };
     }
     try {
-        const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+        const openai = createNavigatorOpenAIClient();
         const response = await openai.chat.completions.create({
             model: process.env.OPENAI_CLASSIFICATION_MODEL || 'gpt-4o-mini',
             temperature: 0,

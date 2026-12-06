@@ -22,11 +22,11 @@
 //   node scripts/backfill-tip-domains.js            # dry run — no writes
 //   node scripts/backfill-tip-domains.js --commit    # actually writes
 
-import { OpenAI } from 'openai';
 import pool from '../config/db.js';
 import { SELECTABLE_DOMAINS, normalizeGeneratedDomain } from '../services/personalizationService.js';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const openai = createNavigatorOpenAIClient();
 const COMMIT = process.argv.includes('--commit');
 const DELAY_MS_BETWEEN_LLM_CALLS = 250; // light pacing, not a real rate limiter — 286 rows max, fine at this volume
 

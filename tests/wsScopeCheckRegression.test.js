@@ -27,13 +27,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// utils/strictDomains.js constructs an OpenAI client at import time and
-// throws if OPENAI_API_KEY is unset. None of the test cases below reach the
-// LLM classifier (they all hit the deterministic activity-whitelist or
-// absolute-reject fast paths — see isStrictlyInScope's own comments), so a
-// placeholder is enough to satisfy the constructor without ever making a
-// real request.
-process.env.OPENAI_API_KEY ||= 'test-key-not-used';
+// utils/strictDomains.js constructs a NaviGator-backed OpenAI client at
+// import time and throws if NAVIGATOR_TOOLKIT_API_KEY is unset. None of the
+// test cases below reach the LLM classifier (they all hit the deterministic
+// activity-whitelist or absolute-reject fast paths — see isStrictlyInScope's
+// own comments), so a placeholder is enough to satisfy the constructor
+// without ever making a real request.
+process.env.NAVIGATOR_TOOLKIT_API_KEY ||= 'test-key-not-used';
 
 const { isStrictlyInScope } = await import('../utils/strictDomains.js');
 

@@ -1,14 +1,14 @@
 import express from 'express';
-import { OpenAI } from 'openai';
 import pool from '../config/db.js';
 import { authenticateJWT } from './middleware.js';
 import { SUPPORTED_ACTIVITIES } from '../utils/supportedActivities.js';
 import { getApprovedActivities } from '../utils/activityCache.js';
 import { resolveActivity, resolveActivities } from '../utils/activityNormalization.js';
 import personalizationService from '../services/personalizationService.js';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
 const router = express.Router();
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const openai = createNavigatorOpenAIClient();
 
 pool.query(`
   CREATE TABLE IF NOT EXISTS pending_activities (

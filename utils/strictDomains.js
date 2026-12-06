@@ -1,10 +1,8 @@
 // Strict domain definitions - ONLY these 4 domains are allowed
 
-import { OpenAI } from 'openai';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY,
-});
+const openai = createNavigatorOpenAIClient();
 
 // Child-related terms required for any query to pass scope check
 const CHILD_TERMS = [

@@ -1,18 +1,16 @@
 import express from 'express';
-import { OpenAI } from 'openai';
 import fs from 'fs/promises';
 import path from 'path';
 import NodeCache from 'node-cache';
 import pool from '../config/db.js';
+import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
 const router = express.Router();
 
 // Cache audio URLs for 2 hours
 const audioCache = new NodeCache({ stdTTL: 7200 });
 
-const openai = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-});
+const openai = createNavigatorOpenAIClient();
 
 // Ensure public/audio directory exists
 const AUDIO_DIR = path.join(process.cwd(), 'public', 'audio');
