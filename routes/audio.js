@@ -1,16 +1,29 @@
 import express from 'express';
+import { OpenAI } from 'openai';
 import fs from 'fs/promises';
 import path from 'path';
 import NodeCache from 'node-cache';
 import pool from '../config/db.js';
-import { createNavigatorOpenAIClient } from '../config/navigatorClient.js';
 
 const router = express.Router();
 
 // Cache audio URLs for 2 hours
 const audioCache = new NodeCache({ stdTTL: 7200 });
 
-const openai = createNavigatorOpenAIClient();
+// TTS stays on the personal OpenAI account temporarily (NaviGator migration
+// covers chat/streaming/guardrails/embeddings only, not audio.speech.create
+// yet). baseURL is hardcoded to OpenAI directly, NOT read from
+// NAVIGATOR_API_BASE_URL, so this client can never inherit NaviGator's
+// endpoint even if that env var is set.
+if (!process.env.OPENAI_API_KEY) {
+    throw new Error(
+        'OPENAI_API_KEY is not configured. routes/audio.js (TTS) uses a personal OpenAI key, separate from NAVIGATOR_TOOLKIT_API_KEY.',
+    );
+}
+const openai = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    baseURL: 'https://api.openai.com/v1',
+});
 
 // Ensure public/audio directory exists
 const AUDIO_DIR = path.join(process.cwd(), 'public', 'audio');
